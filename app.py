@@ -3,6 +3,7 @@
 Run locally:  streamlit run app.py
 Model file:   models/best_model.pt  (EfficientNet-B0 / ResNet-18 checkpoint from the Part 5 notebook)
 """
+import hashlib
 import io
 import time
 from datetime import datetime
@@ -116,6 +117,7 @@ st.caption("Classifies a garment defect into 6 types, shows where the model look
            "suggests a corrective action and keeps an inspection log.")
 
 if "log" not in st.session_state:
+    st.session_state.seen = set()
     st.session_state.log = []
 tab1, tab2 = st.tabs(["Inspect", "Shift report"])
 
@@ -132,15 +134,21 @@ with tab1:
         pick = st.multiselect("Choose sample images", [p.name for p in samples])
         files = [(n, (SAMPLES / n).read_bytes()) for n in pick]
 
+    def add_log(data, entry):
+        """Log each image once, even though Streamlit re-runs the script on every interaction."""
+        key = hashlib.md5(data).hexdigest()
+        if key not in st.session_state.seen:
+            st.session_state.seen.add(key); st.session_state.log.append(entry)
+
     for name, data in files:
         st.divider()
         try:
             rgb, warns = validate(name, data)
         except ValueError as e:
             st.error(f"❌ **{name}** – {e}")
-            st.session_state.log.append({"time": datetime.now().strftime("%H:%M:%S"), "inspector": inspector, "order": order,
-                                         "file": name, "prediction": "-", "confidence": None,
-                                         "status": "REJECTED INPUT", "action": str(e)})
+            add_log(data, {"time": datetime.now().strftime("%H:%M:%S"), "inspector": inspector, "order": order,
+                           "file": name, "prediction": "-", "confidence": None,
+                           "status": "REJECTED INPUT", "action": str(e)})
             continue
         for w in warns: st.warning(f"⚠️ {name}: {w}")
         gray, x = prepare(rgb, ck["img_size"])
@@ -157,9 +165,9 @@ with tab1:
             st.info(f"🛠️ {ACTIONS.get(label, '')}")
             st.bar_chart(pd.DataFrame({"probability": probs}, index=[k.replace("_", " ") for k in CLASSES]), horizontal=True)
             st.caption(f"Prediction + Grad-CAM: {ms:.0f} ms (CPU)")
-        st.session_state.log.append({"time": datetime.now().strftime("%H:%M:%S"), "inspector": inspector, "order": order,
-                                     "file": name, "prediction": nice, "confidence": round(conf, 3), "status": status,
-                                     "action": ACTIONS.get(label, "")})
+        add_log(data, {"time": datetime.now().strftime("%H:%M:%S"), "inspector": inspector, "order": order,
+                       "file": name, "prediction": nice, "confidence": round(conf, 3), "status": status,
+                       "action": ACTIONS.get(label, "")})
 
 with tab2:
     if not st.session_state.log:
@@ -176,7 +184,7 @@ with tab2:
         d1, d2 = st.columns(2)
         d1.download_button("⬇ Download log (CSV)", log.to_csv(index=False), "inspection_log.csv", "text/csv")
         if d2.button("Clear log"):
-            st.session_state.log = []; st.rerun()
+            st.session_state.log = []; st.session_state.seen = set(); st.rerun()
 
 st.caption("Dataset: Fabric Defect (R. Islam et al., United International University, Mendeley Data 2025, CC BY 4.0). "
            "Decision support only – the inspector makes the final decision.")
